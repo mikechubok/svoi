@@ -8,37 +8,69 @@
 
   function createCore({ fetch, storage, config = CONFIG, now = () => Date.now(), uuid = () => crypto.randomUUID() }) {
     const load = () => { try { return JSON.parse(storage.getItem('svoi')) || {}; } catch (e) { return {}; } };
-    let db = Object.assign({ session: null, me: null, members: [], events: [], queue: [], notice: '' }, load());
+    let db = Object.assign({ session: null, me: null, members: [], events: [], queue: [], notice: '', kid: null, owner: null, parked: {} }, load());
     const save = () => storage.setItem('svoi', JSON.stringify(db));
     const iso = t => new Date(t).toISOString();
+
+    // Росте при виході: відповіді на старі запити вже нікуди не записуються.
+    let generation = 0;
+    const userOf = token => JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+
+    const stale = () => Object.assign(new Error('Сеанс завершено'), { stale: true });
 
     async function http(path, { method = 'GET', body, headers = {}, auth = true } = {}) {
       const h = { apikey: config.key, 'Content-Type': 'application/json', ...headers };
       if (auth && db.session) h.Authorization = 'Bearer ' + db.session.access_token;
+      const started = generation;
       let res;
       try { res = await fetch(config.url + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }); }
       catch (e) { throw Object.assign(new Error('Немає зв’язку'), { offline: true }); }
       const text = await res.text();
+      if (started !== generation) throw stale();
       const data = text ? JSON.parse(text) : null;
       if (!res.ok) throw Object.assign(new Error(data?.message || data?.msg || data?.error_description || 'Помилка ' + res.status), { status: res.status, code: data?.code });
       return data;
     }
     function keep(s) {
+      // Інший акаунт на тому ж телефоні: чужі записи не показуємо й не відправляємо, але й не губимо.
+      const user = userOf(s.access_token);
+      if (db.owner && db.owner !== user) {
+        if (db.queue.length) db.parked[db.owner] = db.queue;
+        Object.assign(db, { me: null, members: [], events: [], kid: null, queue: db.parked[user] || [] });
+        delete db.parked[user];
+      }
+      db.owner = user;
       db.session = { access_token: s.access_token, refresh_token: s.refresh_token, expires: now() + (s.expires_in || 3600) * 1000 };
       save();
     }
-    async function fresh() {
-      if (!db.session || db.session.expires - now() > 60000) return;
-      keep(await http('/auth/v1/token?grant_type=refresh_token', { method: 'POST', auth: false, body: { refresh_token: db.session.refresh_token } }));
+    // Паралельні запити чекають одне спільне оновлення сесії.
+    let refreshing = null;
+    function fresh() {
+      if (!db.session || db.session.expires - now() > 60000) return Promise.resolve();
+      return refreshing || (refreshing = (async () => {
+        try { keep(await http('/auth/v1/token?grant_type=refresh_token', { method: 'POST', auth: false, body: { refresh_token: db.session.refresh_token } })); }
+        catch (e) {
+          // Сесія більше не дійсна: просимо увійти знову, невідправлені записи лишаються.
+          if (e.status >= 400 && e.status < 500 && e.status !== 429) { db.session = null; e.auth = true; save(); }
+          throw e;
+        } finally { refreshing = null; }
+      })());
     }
-    const api = async (path, options) => { await fresh(); return http(path, options); };
+    const api = async (path, options) => {
+      const started = generation;
+      await fresh();
+      if (started !== generation || !db.session) throw stale();
+      return http(path, options);
+    };
     const rpc = (name, args = {}) => api('/rest/v1/rpc/' + name, { method: 'POST', body: args });
 
     async function loadFamily() {
-      const members = await api('/rest/v1/members?select=id,family_id,user_id,role,name,birthday');
-      const userId = JSON.parse(atob(db.session.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+      const members = await api('/rest/v1/members?select=*&order=name');
+      const userId = userOf(db.session.access_token);
       db.members = members;
       db.me = members.find(m => m.user_id === userId) || null;
+      // Відключений телефон не тримає чужих записів.
+      if (!db.me) Object.assign(db, { events: [], queue: [], kid: null });
       save();
     }
 
@@ -74,7 +106,7 @@
         const op = db.queue[0];
         try { await send(op); }
         catch (e) {
-          if (e.offline || e.status >= 500 || e.status === 401 || e.status === 429) throw e;   // спробуємо пізніше
+          if (e.offline || e.stale || e.auth || e.status >= 500 || e.status === 401 || e.status === 429) throw e;   // спробуємо пізніше
           if (e.code === '23505' && op.insert) await adopt(op);
           else db.notice = 'Запис не прийнято: ' + e.message;
         }
@@ -90,17 +122,81 @@
       db.events = await api(`/rest/v1/events?select=*&or=(started_at.gte.${since},ended_at.is.null)&order=started_at.desc&limit=2000`);
       save();
     }
+    // Завдання, нагороди, зірки та записки. Що саме видно, вирішує RLS.
+    async function pullKid() {
+      const get = q => api('/rest/v1/' + q);
+      const [families, tasks, rewards, completions, requests, notes, balances] = await Promise.all([
+        get('families?select=*'),
+        get('tasks?select=*&active=eq.true&order=name'),
+        get('rewards?select=*&active=eq.true&order=price'),
+        get('completions?select=*&order=day.desc&limit=300'),
+        get('requests?select=*&order=created_at.desc&limit=100'),
+        get('notes?select=*&order=show_from.desc&limit=20'),
+        rpc('balances')
+      ]);
+      db.kid = { family: families[0], tasks, rewards, completions, requests, notes, balances };
+      save();
+    }
     // Одночасно працює лише одна синхронізація.
     function sync() {
-      if (!db.me || db.me.role !== 'parent') return Promise.resolve();
-      return running || (running = (async () => {
-        try { await flush(); await pull(); } finally { running = null; }
+      if (!db.me || !db.session) return Promise.resolve();
+      if (running) return running;
+      const mine = generation;
+      return (running = (async () => {
+        try {
+          // Після кожного кроку перевіряємо, чи за цей час не вийшли з акаунта.
+          const same = () => { if (mine !== generation) throw stale(); };
+          if (db.me.role === 'parent') await flush();
+          same();
+          await loadFamily();
+          if (!db.me) return;
+          if (db.me.role === 'parent') await pull();
+          same();
+          await pullKid();
+        } finally { if (mine === generation) running = null; }
       })());
+    }
+    // Дії з квестами йдуть одразу на сервер (без черги). Після дії чекаємо свіжих даних.
+    async function change(path, options) {
+      await api(path, options);
+      if (running) await running.catch(() => {});
+      await sync();
+    }
+    const call = (name, args) => change('/rest/v1/rpc/' + name, { method: 'POST', body: args });
+    const add = (table, body) => change('/rest/v1/' + table, { method: 'POST', body: { id: uuid(), family_id: db.me.family_id, ...body }, headers: { Prefer: 'return=minimal' } });
+    const setActive = (table, id, active) => change(`/rest/v1/${table}?id=eq.${id}`, { method: 'PATCH', body: { active }, headers: { Prefer: 'return=minimal' } });
+    const today = () => new Date(now()).toLocaleDateString('sv', { timeZone: 'Europe/Kyiv' });
+    // Усе, що треба для екранів однієї дитини.
+    function child(id) {
+      const k = db.kid || { tasks: [], rewards: [], completions: [], requests: [], notes: [], balances: {} };
+      const b = k.balances[id] || { stars: 0, xp: 0, done: 0 };
+      const requests = k.requests.filter(r => r.child_id === id);
+      const reserved = requests.filter(r => r.status === 'wait').reduce((a, r) => a + r.price, 0);
+      const day = today();
+      const monday = new Date(day + 'T12:00:00Z');
+      monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+      const week = monday.toISOString().slice(0, 10);
+      const cap = k.family?.weekly_cap ?? 500, rate = k.family?.kop_per_star ?? 100;
+      const earned = b.week || 0;
+      const tasks = k.tasks.filter(t => t.child_id === id).map(t => {
+        const c = k.completions.find(x => x.task_id === t.id && x.day === (t.kind === 'weekly' ? week : day));
+        return { ...t, status: c ? c.status : 'todo' };
+      });
+      return {
+        stars: b.stars, xp: b.xp, done: b.done, reserved, free: b.stars - reserved, tasks, requests, cap, rate, earned, left: Math.max(0, cap - earned),
+        pending: k.completions.filter(c => c.child_id === id && c.status === 'wait' && c.day >= week).reduce((a, c) => a + c.stars, 0),
+        rewards: k.rewards.map(r => r.money_uah ? { ...r, price: Math.ceil(r.money_uah * 100 / rate) } : r).sort((a, b) => a.price - b.price),
+        // Непідтверджене за попередні дні теж чекає на батьків.
+        waiting: k.completions.filter(c => c.child_id === id && c.status === 'wait').map(c => ({ ...c, name: k.tasks.find(t => t.id === c.task_id)?.name || 'Завдання' })),
+        note: k.notes.find(n => n.to_id === id)
+      };
     }
 
     function push(op) { db.queue.push(op); save(); }
     function insert(fields) {
       const body = { id: uuid(), family_id: db.me.family_id, child_id: baby().id, created_by: db.me.id, started_at: iso(now()), ended_at: null, side: null, ml: null, kind: null, deleted_at: null, ...fields };
+      // Миттєвий запис: екран бере час завершення трохи раніше, ніж тут береться початок.
+      if (body.ended_at && Date.parse(body.ended_at) < Date.parse(body.started_at)) body.started_at = body.ended_at;
       push({ insert: true, id: body.id, body });
       return () => patch(body.id, { deleted_at: iso(now()) });   // скасування
     }
@@ -113,7 +209,19 @@
 
     return {
       get state() { return db; },
-      events, open, baby, sync, patch, insert,
+      events, open, baby, sync, patch, insert, child,
+      completeTask: task => call('complete_task', { task }),
+      review: (completion, approve) => call('review_task', { completion, approve }),
+      want: reward => call('request_reward', { reward }),
+      decide: (request, approve) => call('decide_request', { request, approve }),
+      paid: request => call('mark_paid', { request }),
+      setPet: (kind, pet) => call('set_pet', { kind, pet }),
+      addTask: (child_id, name, stars, kind = 'daily') => add('tasks', { child_id, name, stars: kind === 'habit' ? 0 : stars, kind }),
+      addReward: (name, price, money_uah, kind = 'thing') => add('rewards', { name, price, money_uah: money_uah || null, kind: money_uah ? 'money' : kind }),
+      addStarter: child => call('add_starter', { child }),
+      settings: (weekly_cap, kop_per_star) => change('/rest/v1/families?id=eq.' + db.me.family_id, { method: 'PATCH', body: { weekly_cap, kop_per_star }, headers: { Prefer: 'return=minimal' } }),
+      addNote: (to_id, body) => add('notes', { to_id, from_id: db.me.id, body }),
+      setActive,
       takeNotice() { const n = db.notice; db.notice = ''; save(); return n; },
       async signIn(email, password) {
         keep(await http('/auth/v1/token?grant_type=password', { method: 'POST', auth: false, body: { email, password } }));
@@ -130,8 +238,14 @@
       async addMember(name, role) { await rpc('add_member', { member_name: name, member_role: role }); await loadFamily(); },
       invite: memberId => rpc('create_invite', { member: memberId }),
       async revoke(memberId) { await rpc('revoke_access', { member: memberId }); await loadFamily(); },
-      // Виходячи, стираємо все з телефона.
-      signOut() { db = { session: null, me: null, members: [], events: [], queue: [], notice: '' }; save(); },
+      // Виходячи, стираємо все своє з телефона й закриваємо сесію на сервері.
+      signOut() {
+        if (db.session) http('/auth/v1/logout?scope=local', { method: 'POST' }).catch(() => {});
+        generation++;
+        running = null; refreshing = null;
+        db = { session: null, me: null, members: [], events: [], queue: [], notice: '', kid: null, owner: null, parked: db.parked };
+        save();
+      },
       // Зробити одним кроком: закрити поточний таймер, якщо є.
       stop(type) { const e = open(type); return e ? patch(e.id, { ended_at: iso(Math.max(now(), Date.parse(e.started_at))) }) : null; }
     };

@@ -24,6 +24,7 @@
   async function sync() {
     try { await core.sync(); online = true; }
     catch (e) {
+      if (e.stale) return;
       online = !e.offline;
       if (e.status === 400 || e.status === 401) toast('Увійдіть ще раз');
       else if (!e.offline) toast(e.message);
@@ -89,20 +90,30 @@
     return `<h1>SVOI</h1>${card('Свої: сімейний застосунок.')}<div class="wide">${btn('Я тато або мама', 'signIn')}</div>${btn('У мене є код', 'join', '', 's')}`;
   }
 
+  const island = SvoiIsland({ core, esc, card, btn, form, toast, sync });
+  const kids = () => core.state.members.filter(m => m.role === 'child');
+
   function render() {
     const { session, me } = core.state;
     let html, nav = false;
     if (!session) html = welcome();
     else if (!me) html = `<h1>Ще один крок</h1><div class="wide">${btn('Створити нашу сім’ю', 'createFamily')}</div><div class="wide">${btn('У мене є код', 'join', '', 's')}</div>${btn('Вийти', 'signOut', '', 's')}`;
-    else if (me.role === 'child') html = `<h1>Привіт, ${esc(me.name)}!</h1>${card('🏝️ Твій острів уже будується. Скоро тут з’являться квести.')}`;
+    else if (me.role === 'child') {
+      nav = [['home', '🏝️ Острів'], ['quests', '⭐ Квести'], ['shop', '🎁 Крамничка']];
+      if (!nav.some(([k]) => k === tab)) tab = 'home';
+      html = island.kid(tab, me);
+    }
     else {
-      nav = true;
-      if (!core.baby() && tab === 'baby') html = `<h1>Додайте немовля</h1>${btn('Додати', 'addBaby')}`;
+      nav = [['baby', '👶 Трекер'], ...kids().map(k => [k.id, '🏝️ ' + esc(k.name)]), ['family', '👨‍👩‍👧‍👦 Сім’я']];
+      if (!nav.some(([k]) => k === tab)) tab = 'baby';
+      const kid = kids().find(k => k.id === tab);
+      if (kid) html = island.parent(kid);
+      else if (!core.baby() && tab === 'baby') html = `<h1>Додайте немовля</h1>${btn('Додати', 'addBaby')}`;
       else html = tab === 'baby' ? tracker() : family();
     }
     $('#app').innerHTML = html;
     $('#nav').hidden = !nav;
-    $('#nav').innerHTML = [['baby', '👶 Трекер'], ['family', '👨‍👩‍👧‍👦 Сім’я']].map(([k, v]) => btn(v, 'tab', k, tab === k ? 'on' : '')).join('');
+    $('#nav').innerHTML = (nav || []).map(([k, v]) => btn(v, 'tab', k, tab === k ? 'on' : '')).join('');
   }
 
   const iso = ms => new Date(ms).toISOString();
@@ -167,6 +178,7 @@
     }
   };
 
+  Object.assign(A, island.actions);
   document.addEventListener('click', ev => { const b = ev.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.v); });
   setInterval(() => document.querySelectorAll('[data-since]').forEach(el => el.textContent = dur(Date.now() - t(el.dataset.since))), 1000);
   setInterval(() => { if (!document.hidden) sync(); }, 10000);

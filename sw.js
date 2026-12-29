@@ -1,8 +1,8 @@
 // Відкриття без інтернету: спершу мережа, якщо її немає, то збережена копія. Запити до бази не кешуються.
-const CACHE = 'svoi-1';
-const SHELL = ['./', 'index.html', 'core.js', 'ui.js', 'manifest.webmanifest', 'icon.png'];
+const CACHE = 'svoi-4';
+const SHELL = ['./', 'index.html', 'core.js', 'ui.js', 'island.js', 'manifest.webmanifest', 'icon.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
-self.addEventListener('activate', e => e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('svoi-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(fetch(e.request).then(res => {
