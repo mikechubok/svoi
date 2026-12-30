@@ -6,12 +6,13 @@ globalThis.SvoiIsland = function ({ core, esc, card, btn, form, toast, sync }) {
   const bar = p => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, Math.round(p * 100)))}%"></i></div>`;
   const row = (left, right) => `<div class="row"><div>${left}</div>${right}</div>`;
   const note = t => `<span class="mut">${t}</span>`;
-  const ERRORS = { 'not enough stars': 'Ще не вистачає зірок', 'not allowed': 'Це вже не можна зробити' };
+  const ERRORS = { 'not enough stars': 'Ще не вистачає зірок', 'not allowed': 'Це вже не можна зробити', 'not enough money': 'Стільки грошей на рахунку немає', 'over 100': 'Разом скарбнички не можуть брати більше 100%', 'jar not empty': 'Спершу перекажи з неї гроші', 'deposits off': 'Депозити вимкнені', 'below minimum': 'Замала сума для депозиту', 'over maximum': 'Забагато на депозитах', 'too many': 'Забагато скарбничок' };
+  const explain = e => e.offline ? 'Немає зв’язку, спробуй ще раз' : ERRORS[e.message] || e.message;
 
   // Дія на сервері з повідомленням; undo необов’язковий.
   async function run(text, promise, undo) {
     try { await promise; toast(text, undo); }
-    catch (e) { toast(e.offline ? 'Немає зв’язку, спробуй ще раз' : ERRORS[e.message] || e.message); }
+    catch (e) { toast(explain(e)); }
     sync();
   }
 
@@ -94,7 +95,7 @@ globalThis.SvoiIsland = function ({ core, esc, card, btn, form, toast, sync }) {
     delTask: id => run('Завдання прибрано', core.setActive('tasks', id, false), () => run('Повернуто', core.setActive('tasks', id, true))),
     delReward: id => run('Нагороду прибрано', core.setActive('rewards', id, false), () => run('Повернуто', core.setActive('rewards', id, true))),
     newTask: id => form('Нове завдання', [['name', 'Що зробити', 'text', ''], ['kind', 'Вид', '', '', Object.entries(KINDS)], ['stars', 'Зірки (для звички 0)', 'number', 10]], d => core.addTask(id, d.name.trim(), whole(d.stars, 0, 1000), d.kind)),
-    newReward: () => form('Нова нагорода', [['name', 'Нагорода', 'text', ''], ['kind', 'Вид', '', '', [['thing', 'Річ'], ['fun', 'Розвага'], ['privilege', 'Привілей'], ['together', 'Разом']]], ['price', 'Ціна в зірках (для грошей рахується сама)', 'number', 100], ['money', 'Гроші, грн (0 — не гроші)', 'number', 0]], d => core.addReward(d.name.trim(), whole(d.price, 1, 100000), whole(d.money, 0, 100000), d.kind)),
+    newReward: () => form('Нова нагорода', [['name', 'Нагорода', 'text', ''], ['kind', 'Вид', '', '', [['thing', 'Річ'], ['fun', 'Розвага'], ['privilege', 'Привілей'], ['together', 'Разом']]], ['price', 'Ціна в зірках', 'number', 100]], d => core.addReward(d.name.trim(), whole(d.price, 1, 100000), 0, d.kind)),
     settings: id => {
       const d = core.child(id);
       form('Правила заробітку', [['cap', 'Максимум зірок на тиждень', 'number', d.cap], ['rate', 'Скільки гривень за 1 зірку', 'text', d.rate / 100]], v => core.settings(whole(v.cap, 0, 100000), whole(Number(String(v.rate).replace(',', '.')) * 100, 1, 100000)));
@@ -115,5 +116,5 @@ globalThis.SvoiIsland = function ({ core, esc, card, btn, form, toast, sync }) {
     }
   };
 
-  return { kid, parent, actions };
+  return { kid, parent, actions, run, explain };
 };

@@ -125,16 +125,18 @@
     // Завдання, нагороди, зірки та записки. Що саме видно, вирішує RLS.
     async function pullKid() {
       const get = q => api('/rest/v1/' + q);
-      const [families, tasks, rewards, completions, requests, notes, balances] = await Promise.all([
+      await rpc('bank_sync');   // рахунки та строки депозитів, за годинником сервера
+      const [families, tasks, rewards, completions, requests, notes, balances, bank] = await Promise.all([
         get('families?select=*'),
         get('tasks?select=*&active=eq.true&order=name'),
         get('rewards?select=*&active=eq.true&order=price'),
         get('completions?select=*&order=day.desc&limit=300'),
         get('requests?select=*&order=created_at.desc&limit=100'),
         get('notes?select=*&order=show_from.desc&limit=20'),
-        rpc('balances')
+        rpc('balances'),
+        rpc('bank')
       ]);
-      db.kid = { family: families[0], tasks, rewards, completions, requests, notes, balances };
+      db.kid = { family: families[0], tasks, rewards, completions, requests, notes, balances, bank };
       save();
     }
     // Одночасно працює лише одна синхронізація.
@@ -192,6 +194,29 @@
       };
     }
 
+    function bankOf(id) {
+      const b = db.kid?.bank || { accounts: [], deposits: [], payouts: [], entries: [], stats: {} };
+      const rules = db.kid?.family || {};
+      const accounts = b.accounts.filter(a => a.child_id === id).map(a => ({ ...a, balance: Number(a.balance) }));
+      const active = b.deposits.filter(d => d.child_id === id && d.status === 'active');
+      const pending = b.payouts.filter(p => p.child_id === id && (p.status === 'requested' || p.status === 'approved'));
+      const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
+      const stats = b.stats[id] || { interest: 0, paid_month: 0, stars_month: 0, in_month: 0 };
+      // Кожна копійка порахована один раз: на рахунку, на депозиті або в очікуваній виплаті.
+      const total = sum(accounts, a => a.balance) + sum(active, d => d.kop) + sum(pending, p => p.kop);
+      const c = child(id);
+      const stars = c.stars * c.rate;
+      const requests = sum(c.requests.filter(r => r.status === 'yes' && r.money_uah && !r.paid_at), r => r.money_uah * 100);
+      const bonus = sum(active, d => Math.min(Math.round(d.kop * d.rate_bp / 10000), d.cap_kop));
+      return {
+        accounts, active, pending, stats, total, rules,
+        entries: b.entries.filter(e => e.child_id === id),
+        name: acc => accounts.find(a => a.id === acc)?.name || '',
+        weeks: a => { const week = stats.in_month * a.share / 100 / 4; return a.goal_kop && week > 0 ? Math.ceil((a.goal_kop - a.balance) / week) : 0; },
+        owed: { stars, requests, bonus, all: stars + total + requests }
+      };
+    }
+
     function push(op) { db.queue.push(op); save(); }
     function insert(fields) {
       const body = { id: uuid(), family_id: db.me.family_id, child_id: baby().id, created_by: db.me.id, started_at: iso(now()), ended_at: null, side: null, ml: null, kind: null, deleted_at: null, ...fields };
@@ -209,7 +234,18 @@
 
     return {
       get state() { return db; },
-      events, open, baby, sync, patch, insert, child,
+      events, open, baby, sync, patch, insert, child, bankOf,
+      exchange: stars => call('exchange', { stars, op: uuid() }),
+      move: (from_acc, to_acc, kop) => call('move_money', { from_acc, to_acc, kop, op: uuid() }),
+      saveJar: (acc, jar_name, goal, part) => call('save_jar', { acc, jar_name, goal, part }),
+      removeJar: acc => call('remove_jar', { acc }),
+      openDeposit: (acc, kop) => call('open_deposit', { acc, kop, op: uuid() }),
+      closeDeposit: deposit => call('close_deposit', { deposit }),
+      payout: (acc, kop) => call('request_payout', { acc, kop, op: uuid() }),
+      decidePayout: (payout, action) => call('decide_payout', { payout, action }),
+      adjust: (acc, kop, reason) => call('parent_adjust', { acc, kop, reason, op: uuid() }),
+      setCard: color => call('set_card', { color }),
+      bankRules: body => change('/rest/v1/families?id=eq.' + db.me.family_id, { method: 'PATCH', body, headers: { Prefer: 'return=minimal' } }),
       completeTask: task => call('complete_task', { task }),
       review: (completion, approve) => call('review_task', { completion, approve }),
       want: reward => call('request_reward', { reward }),

@@ -91,6 +91,7 @@
   }
 
   const island = SvoiIsland({ core, esc, card, btn, form, toast, sync });
+  const bank = SvoiBank({ core, esc, card, btn, form, run: island.run, explain: island.explain });
   const kids = () => core.state.members.filter(m => m.role === 'child');
 
   function render() {
@@ -99,15 +100,15 @@
     if (!session) html = welcome();
     else if (!me) html = `<h1>Ще один крок</h1><div class="wide">${btn('Створити нашу сім’ю', 'createFamily')}</div><div class="wide">${btn('У мене є код', 'join', '', 's')}</div>${btn('Вийти', 'signOut', '', 's')}`;
     else if (me.role === 'child') {
-      nav = [['home', '🏝️ Острів'], ['quests', '⭐ Квести'], ['shop', '🎁 Крамничка']];
+      nav = [['home', '🏝️ Острів'], ['quests', '⭐ Квести'], ['shop', '🎁 Крамничка'], ['bank', '🏦 Банк']];
       if (!nav.some(([k]) => k === tab)) tab = 'home';
-      html = island.kid(tab, me);
+      html = tab === 'bank' ? bank.kid(me) : island.kid(tab, me);
     }
     else {
       nav = [['baby', '👶 Трекер'], ...kids().map(k => [k.id, '🏝️ ' + esc(k.name)]), ['family', '👨‍👩‍👧‍👦 Сім’я']];
       if (!nav.some(([k]) => k === tab)) tab = 'baby';
       const kid = kids().find(k => k.id === tab);
-      if (kid) html = island.parent(kid);
+      if (kid) html = island.parent(kid) + bank.parent(kid);
       else if (!core.baby() && tab === 'baby') html = `<h1>Додайте немовля</h1>${btn('Додати', 'addBaby')}`;
       else html = tab === 'baby' ? tracker() : family();
     }
@@ -178,7 +179,7 @@
     }
   };
 
-  Object.assign(A, island.actions);
+  Object.assign(A, island.actions, bank.actions);
   document.addEventListener('click', ev => { const b = ev.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.v); });
   setInterval(() => document.querySelectorAll('[data-since]').forEach(el => el.textContent = dur(Date.now() - t(el.dataset.since))), 1000);
   setInterval(() => { if (!document.hidden) sync(); }, 10000);
