@@ -127,7 +127,7 @@
       const get = q => api('/rest/v1/' + q);
       await rpc('bank_sync');   // рахунки та строки депозитів, за годинником сервера
       await rpc('day_quest');   // квест дня, теж за сервером
-      const [families, tasks, rewards, completions, requests, notes, balances, bank, finds] = await Promise.all([
+      const [families, tasks, rewards, completions, requests, notes, balances, bank, finds, wishes, reservations, rules, growth] = await Promise.all([
         get('families?select=*'),
         get('tasks?select=*&active=eq.true&order=name'),
         get('rewards?select=*&active=eq.true&order=price'),
@@ -136,9 +136,13 @@
         get('notes?select=*&order=show_from.desc&limit=20'),
         rpc('balances'),
         rpc('bank'),
-        get('finds?select=*&order=week')
+        get('finds?select=*&order=week'),
+        get('wishes?select=*&order=created_at'),
+        get('reservations?select=*'),       // власник бажання своїх бронювань не отримує: так вирішує база
+        get('rules?select=*&order=created_at'),
+        get('growth?select=*&order=measured_on')
       ]);
-      db.kid = { family: families[0], tasks, rewards, completions, requests, notes, balances, bank, finds };
+      db.kid = { family: families[0], tasks, rewards, completions, requests, notes, balances, bank, finds, wishes, reservations, rules, growth };
       save();
     }
     // Одночасно працює лише одна синхронізація.
@@ -197,6 +201,10 @@
       };
     }
 
+    const lists = () => ({ wishes: db.kid?.wishes || [], reservations: db.kid?.reservations || [], rules: db.kid?.rules || [], growth: db.kid?.growth || [] });
+    const remove = query => change('/rest/v1/' + query, { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+    const patchRow = (table, id, body) => change(`/rest/v1/${table}?id=eq.${id}`, { method: 'PATCH', body, headers: { Prefer: 'return=minimal' } });
+
     function bankOf(id) {
       const b = db.kid?.bank || { accounts: [], deposits: [], payouts: [], entries: [], stats: {} };
       const rules = db.kid?.family || {};
@@ -237,7 +245,17 @@
 
     return {
       get state() { return db; },
-      events, open, baby, sync, patch, insert, child, bankOf,
+      events, open, baby, sync, patch, insert, child, bankOf, lists,
+      addWish: (owner_id, wish) => add('wishes', { owner_id, ...wish }),
+      editWish: (id, body) => patchRow('wishes', id, body),
+      removeWish: id => remove('wishes?id=eq.' + id),
+      reserve: wish_id => change('/rest/v1/reservations', { method: 'POST', body: { wish_id, family_id: db.me.family_id, by_id: db.me.id }, headers: { Prefer: 'return=minimal' } }),
+      unreserve: wish_id => remove('reservations?wish_id=eq.' + wish_id),
+      addRule: (rule, fix) => add('rules', { rule, fix }),
+      closeRule: (id, done) => patchRow('rules', id, { done_at: done ? new Date(now()).toISOString() : null }),
+      explainRule: (rule_id, note) => call('explain_rule', { rule_id, note }),
+      addGrowth: (child_id, row) => add('growth', { child_id, ...row }),
+      removeGrowth: id => remove('growth?id=eq.' + id),
       exchange: stars => call('exchange', { stars, op: uuid() }),
       move: (from_acc, to_acc, kop) => call('move_money', { from_acc, to_acc, kop, op: uuid() }),
       saveJar: (acc, jar_name, goal, part) => call('save_jar', { acc, jar_name, goal, part }),

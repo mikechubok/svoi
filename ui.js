@@ -78,12 +78,12 @@
     <div class="grid" style="grid-template-columns:1fr 1fr 1fr">${Object.entries(KIND).map(([k, v]) => btn(v, 'diaper', k, 's')).join('')}</div>
     <h2>Остання доба</h2>${card(`<div class="day">${sleeps.map(e => `<i style="left:${pct(t(e.started_at))}%;width:${pct(e.ended_at ? t(e.ended_at) : now) - pct(t(e.started_at))}%"></i>`).join('')}</div><div class="row mut"><span>24 год тому</span><span>зараз</span></div><div class="mut">сон ${human(total)} · годувань ${day.filter(e => e.type === 'feed').length} · відомо ${day.reduce((a, e) => a + (e.ml || 0), 0)} мл · підгузків ${day.filter(e => e.type === 'diaper').length}</div>`)}
     <h2>Історія</h2>${events.slice(0, 40).map(e => card(`<div class="row"><div>${clock(e.started_at)} ${label(e)}</div>${btn('Змінити', 'edit', e.id, 's m')}</div>`)).join('')}
-    ${btn('＋ Додати пропущений запис', 'manual', '', 's')}`;
+    ${btn('＋ Додати пропущений запис', 'manual', '', 's')}<div class="wide">${btn('📏 Вага і зріст', 'tab', 'growth', 's')}</div>`;
   }
   function family() {
     const { members, me } = core.state;
     const ROLE = { parent: 'дорослий', child: 'дитина', baby: 'немовля' };
-    return `<h1>Сім’я</h1>${members.map(m => card(`<div class="row"><div>${esc(m.name)}<div class="mut">${ROLE[m.role]}${m.role !== 'baby' ? (m.user_id ? ' · телефон під’єднано' : ' · ще не під’єднано') : ''}</div></div>${m.role === 'baby' || m.id === me.id ? '' : m.user_id ? btn('Відключити', 'revoke', m.id, 's m') : btn('Код', 'invite', m.id, 'm')}</div>`)).join('')}
+    return `<h1>Сім’я</h1><div class="grid">${btn('✨ Бажання', 'tab', 'wishes', 's')}${btn('🤝 Домовленості', 'tab', 'rules', 's')}</div>${members.map(m => card(`<div class="row"><div>${esc(m.name)}<div class="mut">${ROLE[m.role]}${m.role !== 'baby' ? (m.user_id ? ' · телефон під’єднано' : ' · ще не під’єднано') : ''}</div></div>${m.role === 'baby' || m.id === me.id ? '' : m.user_id ? btn('Відключити', 'revoke', m.id, 's m') : btn('Код', 'invite', m.id, 'm')}</div>`)).join('')}
     ${btn('＋ Додати члена сім’ї', 'addMember', '', 's wide')}${btn('Вийти з цього телефона', 'signOut', '', 's')}`;
   }
   function welcome() {
@@ -92,6 +92,7 @@
 
   const island = SvoiIsland({ core, esc, card, btn, form, toast, sync });
   const bank = SvoiBank({ core, esc, card, btn, form, run: island.run, explain: island.explain });
+  const fam = SvoiFamily({ core, esc, card, btn, form, run: island.run, explain: island.explain });
   const kids = () => core.state.members.filter(m => m.role === 'child');
 
   function render() {
@@ -101,14 +102,20 @@
     else if (!me) html = `<h1>Ще один крок</h1><div class="wide">${btn('Створити нашу сім’ю', 'createFamily')}</div><div class="wide">${btn('У мене є код', 'join', '', 's')}</div>${btn('Вийти', 'signOut', '', 's')}`;
     else if (me.role === 'child') {
       nav = [['home', '🏝️ Острів'], ['quests', '⭐ Квести'], ['shop', '🎁 Крамничка'], ['bank', '🏦 Банк']];
-      if (!nav.some(([k]) => k === tab)) tab = 'home';
-      html = tab === 'bank' ? bank.kid(me) : island.kid(tab, me);
+      const page = tab === 'wishes' || tab === 'rules';
+      if (!page && !nav.some(([k]) => k === tab)) tab = 'home';
+      html = page ? fam.pages[tab]() : tab === 'bank' ? bank.kid(me) : island.kid(tab, me);
+      if (tab === 'home') html += `<div class="grid">${btn('✨ Бажання', 'tab', 'wishes', 's')}${btn('🤝 Домовленості', 'tab', 'rules', 's')}</div>`;
     }
     else {
-      nav = [['baby', '👶 Трекер'], ...kids().map(k => [k.id, '🏝️ ' + esc(k.name)]), ['family', '👨‍👩‍👧‍👦 Сім’я']];
-      if (!nav.some(([k]) => k === tab)) tab = 'baby';
+      // Число біля імені дитини: скільки чекає на батьків (замість сповіщень).
+      const waits = k => core.child(k.id).waiting.length + core.child(k.id).requests.filter(r => r.status === 'wait').length + core.bankOf(k.id).pending.length;
+      nav = [['baby', '👶 Трекер'], ...kids().map(k => [k.id, '🏝️ ' + esc(k.name) + (waits(k) ? ` (${waits(k)})` : '')]), ['family', '👨‍👩‍👧‍👦 Сім’я']];
+      const page = tab === 'wishes' || tab === 'rules' || tab === 'growth';
+      if (!page && !nav.some(([k]) => k === tab)) tab = 'baby';
       const kid = kids().find(k => k.id === tab);
-      if (kid) html = island.parent(kid) + bank.parent(kid);
+      if (page) html = fam.pages[tab]();
+      else if (kid) html = island.parent(kid) + bank.parent(kid);
       else if (!core.baby() && tab === 'baby') html = `<h1>Додайте немовля</h1>${btn('Додати', 'addBaby')}`;
       else html = tab === 'baby' ? tracker() : family();
     }
@@ -179,7 +186,7 @@
     }
   };
 
-  Object.assign(A, island.actions, bank.actions);
+  Object.assign(A, island.actions, bank.actions, fam.actions);
   document.addEventListener('click', ev => { const b = ev.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.v); });
   setInterval(() => document.querySelectorAll('[data-since]').forEach(el => el.textContent = dur(Date.now() - t(el.dataset.since))), 1000);
   setInterval(() => { if (!document.hidden) sync(); }, 10000);
