@@ -126,7 +126,8 @@
     async function pullKid() {
       const get = q => api('/rest/v1/' + q);
       await rpc('bank_sync');   // рахунки та строки депозитів, за годинником сервера
-      const [families, tasks, rewards, completions, requests, notes, balances, bank] = await Promise.all([
+      await rpc('day_quest');   // квест дня, теж за сервером
+      const [families, tasks, rewards, completions, requests, notes, balances, bank, finds] = await Promise.all([
         get('families?select=*'),
         get('tasks?select=*&active=eq.true&order=name'),
         get('rewards?select=*&active=eq.true&order=price'),
@@ -134,9 +135,10 @@
         get('requests?select=*&order=created_at.desc&limit=100'),
         get('notes?select=*&order=show_from.desc&limit=20'),
         rpc('balances'),
-        rpc('bank')
+        rpc('bank'),
+        get('finds?select=*&order=week')
       ]);
-      db.kid = { family: families[0], tasks, rewards, completions, requests, notes, balances, bank };
+      db.kid = { family: families[0], tasks, rewards, completions, requests, notes, balances, bank, finds };
       save();
     }
     // Одночасно працює лише одна синхронізація.
@@ -180,7 +182,7 @@
       const week = monday.toISOString().slice(0, 10);
       const cap = k.family?.weekly_cap ?? 500, rate = k.family?.kop_per_star ?? 100;
       const earned = b.week || 0;
-      const tasks = k.tasks.filter(t => t.child_id === id).map(t => {
+      const tasks = k.tasks.filter(t => t.child_id === id && (t.kind !== 'quest' || t.for_day === day)).map(t => {
         const c = k.completions.find(x => x.task_id === t.id && x.day === (t.kind === 'weekly' ? week : day));
         return { ...t, status: c ? c.status : 'todo' };
       });
@@ -190,7 +192,8 @@
         rewards: k.rewards.map(r => r.money_uah ? { ...r, price: Math.ceil(r.money_uah * 100 / rate) } : r).sort((a, b) => a.price - b.price),
         // Непідтверджене за попередні дні теж чекає на батьків.
         waiting: k.completions.filter(c => c.child_id === id && c.status === 'wait').map(c => ({ ...c, name: k.tasks.find(t => t.id === c.task_id)?.name || 'Завдання' })),
-        note: k.notes.find(n => n.to_id === id)
+        note: k.notes.find(n => n.to_id === id),
+        finds: (k.finds || []).filter(f => f.child_id === id), week
       };
     }
 
@@ -255,6 +258,10 @@
       addTask: (child_id, name, stars, kind = 'daily') => add('tasks', { child_id, name, stars: kind === 'habit' ? 0 : stars, kind }),
       addReward: (name, price, money_uah, kind = 'thing') => add('rewards', { name, price, money_uah: money_uah || null, kind: money_uah ? 'money' : kind }),
       addStarter: child => call('add_starter', { child }),
+      swapQuest: task => call('swap_quest', { task }),
+      setQuests: (child, off, minutes, level) => call('set_quests', { child, off, minutes, level }),
+      openChest: async () => { const item = await rpc('open_chest'); await sync(); return item; },
+      setLook: look => call('set_look', { look }),
       settings: (weekly_cap, kop_per_star) => change('/rest/v1/families?id=eq.' + db.me.family_id, { method: 'PATCH', body: { weekly_cap, kop_per_star }, headers: { Prefer: 'return=minimal' } }),
       addNote: (to_id, body) => add('notes', { to_id, from_id: db.me.id, body }),
       setActive,
