@@ -7,9 +7,8 @@
   const SIDE = { left: 'Ліва', right: 'Права', formula: 'Суміш', pumped: 'Зціджене' };
   const KIND = { wet: 'Мокрий', dirty: 'Брудний', mixed: 'Змішаний' };
   const t = s => Date.parse(s);
-  const clock = s => new Date(s).toLocaleString('uk', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
   const dur = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
-  const human = ms => { const m = Math.max(0, Math.floor(ms / MIN)); return m < 60 ? `${m} хв` : `${Math.floor(m / 60)} год ${m % 60} хв`; };
+  const human = ms => { const m = Math.max(0, Math.floor(ms / MIN)); return m < 60 ? `${m} хв` : `${Math.floor(m / 60)} год${m % 60 ? ` ${m % 60} хв` : ''}`; };
   const card = html => `<div class="c">${html}</div>`;
   const btn = (label, act, arg = '', cls = '') => `<button type="button" class="${cls}" data-a="${act}" data-v="${esc(arg)}">${label}</button>`;
   const live = since => `<span data-since="${since}">${dur(Date.now() - t(since))}</span>`;
@@ -48,37 +47,58 @@
     };
   }
 
-  function feedLine(events) {
-    const run = events.find(e => e.type === 'feed' && !e.ended_at);
-    if (run) return `🍼 Годування: ${SIDE[run.side].toLowerCase()} · ${live(run.started_at)}`;
-    const f = events.find(e => e.type === 'feed');
-    if (!f) return '🍼 Годувань ще немає';
-    return `🍼 ${human(Date.now() - t(f.started_at))} тому · ${SIDE[f.side].toLowerCase()}${f.ml ? ` ${f.ml} мл` : `, ${human(t(f.ended_at) - t(f.started_at))}`}`;
-  }
+  const hm = s => new Date(s).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' });
+  const ago = since => `<span data-ago="${since}">${human(Date.now() - t(since))}</span>`;
+  const dayName = s => {
+    const d = new Date(s).toDateString(), now = Date.now();
+    return d === new Date(now).toDateString() ? 'Сьогодні' : d === new Date(now - 86400000).toDateString() ? 'Вчора' : new Date(s).toLocaleDateString('uk', { day: 'numeric', month: 'long' });
+  };
+  const eventLabel = e => e.type === 'sleep' ? `😴 Сон ${e.ended_at ? human(t(e.ended_at) - t(e.started_at)) : 'триває'}`
+    : e.type === 'diaper' ? `🧷 ${KIND[e.kind]}` : `🍼 ${SIDE[e.side]}${e.ml ? `, ${e.ml} мл` : e.ended_at ? `, ${human(t(e.ended_at) - t(e.started_at))}` : ', триває'}`;
+  let allHistory = false;
+
   function tracker() {
     const events = core.events(), now = Date.now(), from = now - 24 * 3600000;
     const sleep = events.find(e => e.type === 'sleep' && !e.ended_at);
     const woke = events.filter(e => e.type === 'sleep' && e.ended_at).map(e => e.ended_at).sort().pop();
     const run = events.find(e => e.type === 'feed' && !e.ended_at);
+    const feed = events.find(e => e.type === 'feed');
+    const breast = events.find(e => e.side === 'left' || e.side === 'right');
+    const next = breast ? (breast.side === 'left' ? 'right' : 'left') : null;   // з якої груді почати наступного разу
     const diaper = events.find(e => e.type === 'diaper');
     const day = events.filter(e => (e.ended_at ? t(e.ended_at) : now) > from);
     const sleeps = day.filter(e => e.type === 'sleep');
     const total = sleeps.reduce((a, e) => a + (e.ended_at ? t(e.ended_at) : now) - Math.max(t(e.started_at), from), 0);
+    const ml = day.reduce((a, e) => a + (e.ml || 0), 0);
     const pct = x => Math.max(0, x - from) / (24 * 36000);
-    const label = e => e.type === 'sleep' ? `😴 Сон ${e.ended_at ? human(t(e.ended_at) - t(e.started_at)) : 'триває'}` : e.type === 'diaper' ? `🧷 ${KIND[e.kind]}` : `🍼 ${SIDE[e.side]}${e.ml ? ` ${e.ml} мл` : e.ended_at ? `, ${human(t(e.ended_at) - t(e.started_at))}` : ', триває'}`;
     const pending = core.state.queue.length;
-    return `<h1>${esc(core.baby().name)}</h1>
+    const head = (title, right) => `<div class="row head"><b>${title}</b><span class="mut">${right}</span></div>`;
+
+    const feedCard = run
+      ? card(`${head('🍼 Годування триває', SIDE[run.side].toLowerCase())}<div class="big">${live(run.started_at)}</div><div class="grid two">${btn('⇄ Інша грудь', 'side', '', 'soft')}${btn('Закінчити', 'feedEnd')}</div>`)
+      : card(`${head('🍼 Годування', feed ? `${ago(feed.started_at)} тому` : 'ще не було')}
+        ${feed ? `<div class="mut">${SIDE[feed.side].toLowerCase()}${feed.ml ? `, ${feed.ml} мл` : feed.ended_at ? `, ${human(t(feed.ended_at) - t(feed.started_at))}` : ''}${next ? ` · наступна: ${SIDE[next].toLowerCase()} грудь` : ''}</div>` : ''}
+        <div class="grid two">${['left', 'right'].map(k => btn(`${SIDE[k]} грудь`, 'feed', k, next === k ? '' : 'soft')).join('')}${btn('Суміш', 'ml', 'formula', 'soft')}${btn('Зціджене', 'ml', 'pumped', 'soft')}</div>`);
+
+    let shown = allHistory ? events.slice(0, 80) : events.slice(0, 8), last = '';
+    const history = shown.map(e => {
+      const name = dayName(e.started_at), title = name === last ? '' : `<h2>${name}</h2>`;
+      last = name;
+      return `${title}<button type="button" class="line" data-a="edit" data-v="${esc(e.id)}"><span class="mut">${hm(e.started_at)}</span><span>${eventLabel(e)}</span><span class="mut">›</span></button>`;
+    }).join('');
+
+    return `<div class="row"><h1>${esc(core.baby().name)}</h1>${btn('📏 Ріст', 'tab', 'growth', 's m')}</div>
     ${!online || pending ? `<p class="mut">${online ? 'Відправляю' : 'Без зв’язку, збережено на телефоні'}${pending ? `: ${pending}` : ''}</p>` : ''}
-    ${card(`<div class="mut" style="text-align:center">${sleep ? `😴 спить із ${clock(sleep.started_at)}` : '👀 не спить'}</div><div class="big">${sleep ? live(sleep.started_at) : woke ? live(woke) : '—'}</div>`)}
-    <div class="wide">${btn(sleep ? 'Прокинувся' : 'Заснув', 'sleep')}</div>
-    ${sleep ? '' : `<div class="wide">${btn('Заснув 10 хв тому', 'sleep', 10, 's')}</div>`}
-    <h2>Годування</h2>${card(feedLine(events))}
-    <div class="grid">${run ? btn('⇄ Інша грудь', 'side', '', 's') + btn('Закінчити', 'feedEnd') : btn('Ліва', 'feed', 'left', 's') + btn('Права', 'feed', 'right', 's') + btn('Суміш, мл', 'ml', 'formula', 's') + btn('Зціджене, мл', 'ml', 'pumped', 's')}</div>
-    <h2>Підгузок</h2>${card(diaper ? `🧷 ${human(now - t(diaper.started_at))} тому · ${KIND[diaper.kind].toLowerCase()}` : '🧷 Записів немає')}
-    <div class="grid" style="grid-template-columns:1fr 1fr 1fr">${Object.entries(KIND).map(([k, v]) => btn(v, 'diaper', k, 's')).join('')}</div>
-    <h2>Остання доба</h2>${card(`<div class="day">${sleeps.map(e => `<i style="left:${pct(t(e.started_at))}%;width:${pct(e.ended_at ? t(e.ended_at) : now) - pct(t(e.started_at))}%"></i>`).join('')}</div><div class="row mut"><span>24 год тому</span><span>зараз</span></div><div class="mut">сон ${human(total)} · годувань ${day.filter(e => e.type === 'feed').length} · відомо ${day.reduce((a, e) => a + (e.ml || 0), 0)} мл · підгузків ${day.filter(e => e.type === 'diaper').length}</div>`)}
-    <h2>Історія</h2>${events.slice(0, 40).map(e => card(`<div class="row"><div>${clock(e.started_at)} ${label(e)}</div>${btn('Змінити', 'edit', e.id, 's m')}</div>`)).join('')}
-    ${btn('＋ Додати пропущений запис', 'manual', '', 's')}<div class="wide">${btn('📏 Вага і зріст', 'tab', 'growth', 's')}</div>`;
+    ${card(`<div class="state"><div>${sleep ? '😴 Спить' : '👀 Не спить'}</div><div class="big">${sleep ? ago(sleep.started_at) : woke ? ago(woke) : '—'}</div><div class="mut">${sleep ? `заснув о ${hm(sleep.started_at)}` : woke ? `прокинувся о ${hm(woke)}` : 'сон ще не записували'}</div></div>
+      ${btn(sleep ? '☀️ Прокинувся' : '🌙 Заснув', 'sleep')}${sleep ? '' : btn('Заснув 10 хв тому', 'sleep', 10, 'link')}`)}
+    ${feedCard}
+    ${card(`${head('🧷 Підгузок', diaper ? `${ago(diaper.started_at)} тому · ${KIND[diaper.kind].toLowerCase()}` : 'ще не було')}<div class="grid three">${Object.entries(KIND).map(([k, v]) => btn(v, 'diaper', k, 'soft')).join('')}</div>`)}
+    <h2>За 24 години</h2>
+    <div class="grid three">${[[human(total), 'сну'], [day.filter(e => e.type === 'feed').length, ml ? `годувань · ${ml} мл` : 'годувань'], [day.filter(e => e.type === 'diaper').length, 'підгузків']].map(([v, k]) => `<div class="c tile"><b>${v}</b><div class="mut">${k}</div></div>`).join('')}</div>
+    ${card(`<div class="day">${sleeps.map(e => `<i style="left:${pct(t(e.started_at))}%;width:${pct(e.ended_at ? t(e.ended_at) : now) - pct(t(e.started_at))}%"></i>`).join('')}</div><div class="row mut"><span>${hm(from)}</span><span>сон кольором</span><span>зараз</span></div>`)}
+    ${history || card('<span class="mut">Записів ще немає</span>')}
+    ${events.length > 8 ? btn(allHistory ? 'Згорнути' : 'Показати ще', 'history', '', 'link') : ''}
+    ${btn('＋ Додати пропущений запис', 'manual', '', 's')}`;
   }
   function family() {
     const { members, me } = core.state;
@@ -127,6 +147,7 @@
   const iso = ms => new Date(ms).toISOString();
   const A = {
     tab: v => { tab = v; render(); },
+    history: () => { allHistory = !allHistory; render(); },
     close: () => { $('#sheet').hidden = true; render(); },
     undo: () => { if (undo) { undo(); undo = null; render(); toast('Повернуто'); sync(); } },
     signIn: () => form('Вхід', [['email', 'Пошта', 'email', ''], ['password', 'Пароль', 'password', '']], d => core.signIn(d.email, d.password)),
@@ -188,7 +209,7 @@
 
   Object.assign(A, island.actions, bank.actions, fam.actions);
   document.addEventListener('click', ev => { const b = ev.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.v); });
-  setInterval(() => document.querySelectorAll('[data-since]').forEach(el => el.textContent = dur(Date.now() - t(el.dataset.since))), 1000);
+  setInterval(() => { document.querySelectorAll('[data-since]').forEach(el => el.textContent = dur(Date.now() - t(el.dataset.since))); document.querySelectorAll('[data-ago]').forEach(el => el.textContent = human(Date.now() - t(el.dataset.ago))); }, 1000);
   setInterval(() => { if (!document.hidden) sync(); }, 10000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
   window.addEventListener('online', sync);
