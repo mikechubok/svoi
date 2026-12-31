@@ -36,6 +36,7 @@
 
   function form(title, fields, done) {
     const sh = $('#sheet');
+    $('#toast').hidden = true;   // щоб не закривала кнопки форми
     sh.innerHTML = `<div><h1>${title}</h1><form>${fields.map(([k, label, type, val, opts]) => `<label for="f-${k}">${label}</label>` + (opts ? `<select id="f-${k}" name="${k}">${opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('')}</select>` : `<input id="f-${k}" name="${k}" type="${type}" value="${esc(val)}" ${type === 'number' ? 'min="0" inputmode="numeric"' : ''} required>`)).join('')}<p class="mut" id="err"></p><button>Далі</button></form><div style="margin-top:8px">${btn('Закрити', 'close', '', 's')}</div></div>`;
     sh.hidden = false;
     sh.querySelector('form').onsubmit = async e => {
@@ -56,6 +57,8 @@
   const eventLabel = e => e.type === 'sleep' ? `😴 Сон ${e.ended_at ? human(t(e.ended_at) - t(e.started_at)) : 'триває'}`
     : e.type === 'diaper' ? `🧷 ${KIND[e.kind]}` : `🍼 ${SIDE[e.side]}${e.ml ? `, ${e.ml} мл` : e.ended_at ? `, ${human(t(e.ended_at) - t(e.started_at))}` : ', триває'}`;
   let allHistory = false;
+  // «ГГ:ХХ» з форми → момент часу. 23:40, записане після півночі, це вчора.
+  const timeOf = v => { const [h, m] = v.split(':').map(Number), d = new Date(); d.setHours(h, m, 0, 0); if (d > Date.now()) d.setDate(d.getDate() - 1); return d.getTime(); };
 
   function tracker() {
     const events = core.events(), now = Date.now(), from = now - 24 * 3600000;
@@ -90,7 +93,7 @@
     return `<div class="row"><h1>${esc(core.baby().name)}</h1>${btn('📏 Ріст', 'tab', 'growth', 's m')}</div>
     ${!online || pending ? `<p class="mut">${online ? 'Відправляю' : 'Без зв’язку, збережено на телефоні'}${pending ? `: ${pending}` : ''}</p>` : ''}
     ${card(`<div class="state"><div>${sleep ? '😴 Спить' : '👀 Не спить'}</div><div class="big">${sleep ? ago(sleep.started_at) : woke ? ago(woke) : '—'}</div><div class="mut">${sleep ? `заснув о ${hm(sleep.started_at)}` : woke ? `прокинувся о ${hm(woke)}` : 'сон ще не записували'}</div></div>
-      ${btn(sleep ? '☀️ Прокинувся' : '🌙 Заснув', 'sleep')}${sleep ? '' : btn('Заснув 10 хв тому', 'sleep', 10, 'link')}`)}
+      ${btn(sleep ? '☀️ Прокинувся' : '🌙 Заснув', 'sleep')}${btn(sleep ? '🕒 Прокинувся раніше: вказати час' : '🕒 Заснув раніше: вказати час', 'sleepAt', '', 'link')}`)}
     ${feedCard}
     ${card(`${head('🧷 Підгузок', diaper ? `${ago(diaper.started_at)} тому · ${KIND[diaper.kind].toLowerCase()}` : 'ще не було')}<div class="grid three">${Object.entries(KIND).map(([k, v]) => btn(v, 'diaper', k, 'soft')).join('')}</div>`)}
     <h2>За 24 години</h2>
@@ -170,13 +173,24 @@
       form(`Не відправлено записів: ${n}`, [['ok', 'Вийти і втратити їх?', '', '', [['no', 'Залишитися'], ['yes', 'Вийти']]]], async d => { if (d.ok === 'yes') out(); });
     },
     sleep: v => core.open('sleep') ? act('Прокинувся', () => core.stop('sleep')) : act('Заснув', () => core.insert({ type: 'sleep', started_at: iso(Date.now() - (Number(v) || 0) * MIN) })),
+    sleepAt: () => {
+      const asleep = core.open('sleep');
+      form(asleep ? 'Коли прокинувся' : 'Коли заснув', [['at', 'Час', 'time', hm(Date.now())]], v => {
+        const at = timeOf(v.at), now = core.open('sleep');
+        if (Boolean(now) !== Boolean(asleep)) throw new Error('Сон щойно змінив інший з батьків');
+        if (now && at < t(now.started_at)) throw new Error(`Заснув о ${hm(now.started_at)}, прокинутися раніше не міг`);
+        toast(`${now ? 'Прокинувся' : 'Заснув'} о ${hm(at)}`, now ? core.patch(now.id, { ended_at: iso(at) }) : core.insert({ type: 'sleep', started_at: iso(at) }));
+      });
+    },
     feed: side => { if (!core.open('feed')) act('Годування: ' + SIDE[side].toLowerCase(), () => core.insert({ type: 'feed', side })); },
     side: () => { const f = core.open('feed'); if (f) act('Змінено грудь', () => { const back = core.stop('feed'); const drop = core.insert({ type: 'feed', side: f.side === 'left' ? 'right' : 'left' }); return () => { drop(); back(); }; }); },
     feedEnd: () => { if (core.open('feed')) act('Годування записано', () => core.stop('feed')); },
-    ml: side => form(SIDE[side], [['ml', 'Мілілітри (1–500)', 'number', 60]], async d => {
+    ml: side => form(SIDE[side], [['ml', 'Мілілітри (1–500)', 'number', 60], ['at', 'Коли', 'time', hm(Date.now())]], async d => {
       const ml = Math.round(+d.ml);
       if (ml < 1 || ml > 500) throw new Error('Від 1 до 500 мл');
-      toast(`${SIDE[side]}: ${ml} мл`, core.insert({ type: 'feed', side, ml, ended_at: iso(Date.now()) }));
+      // Незмінений час означає «зараз», із секундами.
+      const at = d.at === hm(Date.now()) ? Date.now() : timeOf(d.at);
+      toast(`${SIDE[side]}: ${ml} мл о ${hm(at)}`, core.insert({ type: 'feed', side, ml, started_at: iso(at), ended_at: iso(at) }));
     }),
     diaper: kind => act('Підгузок: ' + KIND[kind].toLowerCase(), () => core.insert({ type: 'diaper', kind, ended_at: iso(Date.now()) })),
     manual: () => form('Пропущений запис', [['type', 'Що', '', '', [['sleep', 'Сон'], ['left', 'Годування: ліва'], ['right', 'Годування: права'], ['wet', 'Підгузок мокрий'], ['dirty', 'Підгузок брудний']]], ['ago', 'Почалося хвилин тому', 'number', 60], ['len', 'Тривало хвилин', 'number', 30]], async d => {
