@@ -56,12 +56,12 @@
   };
   const eventLabel = e => e.type === 'sleep' ? `😴 Сон ${e.ended_at ? human(t(e.ended_at) - t(e.started_at)) : 'триває'}`
     : e.type === 'diaper' ? `🧷 ${KIND[e.kind]}` : `🍼 ${SIDE[e.side]}${e.ml ? `, ${e.ml} мл` : e.ended_at ? `, ${human(t(e.ended_at) - t(e.started_at))}` : ', триває'}`;
-  let allHistory = false;
+  let allHistory = false, selectedDay = '';
   // «ГГ:ХХ» з форми → момент часу. 23:40, записане після півночі, це вчора.
   const timeOf = v => { const [h, m] = v.split(':').map(Number), d = new Date(); d.setHours(h, m, 0, 0); if (d > Date.now()) d.setDate(d.getDate() - 1); return d.getTime(); };
 
   function tracker() {
-    const events = core.events(), now = Date.now(), from = now - 24 * 3600000;
+    const events = core.events(), now = Date.now(), d = Svoi.daily(events, now, selectedDay);
     const sleep = events.find(e => e.type === 'sleep' && !e.ended_at);
     const woke = events.filter(e => e.type === 'sleep' && e.ended_at).map(e => e.ended_at).sort().pop();
     const run = events.find(e => e.type === 'feed' && !e.ended_at);
@@ -69,11 +69,10 @@
     const breast = events.find(e => e.side === 'left' || e.side === 'right');
     const next = breast ? (breast.side === 'left' ? 'right' : 'left') : null;   // з якої груді почати наступного разу
     const diaper = events.find(e => e.type === 'diaper');
-    const day = events.filter(e => (e.ended_at ? t(e.ended_at) : now) > from);
-    const sleeps = day.filter(e => e.type === 'sleep');
-    const total = sleeps.reduce((a, e) => a + (e.ended_at ? t(e.ended_at) : now) - Math.max(t(e.started_at), from), 0);
-    const ml = day.reduce((a, e) => a + (e.ml || 0), 0);
-    const pct = x => Math.max(0, x - from) / (24 * 36000);
+    const total = d.sleeps.reduce((sum,[start,end]) => sum + end-start,0);
+    const pct = x => 100*(x-d.from)/(d.until-d.from);
+    const date = new Date(d.key+'T12:00Z').toLocaleDateString('uk',{timeZone:'Europe/Kyiv',day:'numeric',month:'long'});
+    const time = e => new Date(e.started_at).toLocaleTimeString('uk',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit'});
     const pending = core.state.queue.length;
     const head = (title, right) => `<div class="row head"><b>${title}</b><span class="mut">${right}</span></div>`;
 
@@ -96,9 +95,22 @@
       ${btn(sleep ? '☀️ Прокинувся' : '🌙 Заснув', 'sleep')}${btn(sleep ? '🕒 Прокинувся раніше: вказати час' : '🕒 Заснув раніше: вказати час', 'sleepAt', '', 'link')}`)}
     ${feedCard}
     ${card(`${head('🧷 Підгузок', diaper ? `${ago(diaper.started_at)} тому · ${KIND[diaper.kind].toLowerCase()}` : 'ще не було')}<div class="grid three">${Object.entries(KIND).map(([k, v]) => btn(v, 'diaper', k, 'soft')).join('')}</div>`)}
-    <h2>За 24 години</h2>
-    <div class="grid three">${[[human(total), 'сну'], [day.filter(e => e.type === 'feed').length, ml ? `годувань · ${ml} мл` : 'годувань'], [day.filter(e => e.type === 'diaper').length, 'підгузків']].map(([v, k]) => `<div class="c tile"><b>${v}</b><div class="mut">${k}</div></div>`).join('')}</div>
-    ${card(`<div class="day">${sleeps.map(e => `<i style="left:${pct(t(e.started_at))}%;width:${pct(e.ended_at ? t(e.ended_at) : now) - pct(t(e.started_at))}%"></i>`).join('')}</div><div class="row mut"><span>${hm(from)}</span><span>сон кольором</span><span>зараз</span></div>`)}
+    <h2>Підсумок дня</h2>
+    ${card(`<div class="row">${d.prev ? btn('‹','summaryDay',d.prev,'m soft') : '<span></span>'}<b>${d.key===d.today?'Сьогодні · ':''}${date}</b>${d.next ? btn('›','summaryDay',d.next,'m soft') : '<span></span>'}</div>
+      <div class="mut">00:00 – 00:00 · Київ · останні 30 днів</div>
+      ${d.next ? btn('До сьогодні','summaryDay','','link') : ''}
+      <div class="big">${d.formula} мл суміші</div>
+      ${head('Усього годувань',d.feeds.length)}
+      ${head('Суміш',d.bottles+' × · '+d.formula+' мл')}
+      ${head('Зціджене',d.expressed+' × · '+d.pumped+' мл')}
+      ${head('Грудне годування',d.breast+' ×')}
+      ${head('Разом із пляшечки',(d.formula+d.pumped)+' мл')}
+      ${d.feeds.map(e=>`<div class="row mut"><span>${time(e)}</span><span>${e.ml?SIDE[e.side]+' · '+e.ml+' мл':'Грудне годування'}</span></div>`).join('')}
+      <div class="mut">За часом початку. Об’єм грудного годування не враховується.</div>`)}
+    ${card(`${head('Сон · '+human(total),'Підгузки · '+d.diapers)}
+      <div class="day">${d.sleeps.map(([a,b])=>`<i style="left:${pct(a)}%;width:${pct(b)-pct(a)}%"></i>`).join('')}</div>
+      <div class="row mut"><span>00:00</span><span>12:00</span><span>00:00</span></div>`)}
+    <h2>Останні записи</h2>
     ${history || card('<span class="mut">Записів ще немає</span>')}
     ${events.length > 8 ? btn(allHistory ? 'Згорнути' : 'Показати ще', 'history', '', 'link') : ''}
     ${btn('＋ Додати пропущений запис', 'manual', '', 's')}`;
@@ -150,6 +162,7 @@
   const iso = ms => new Date(ms).toISOString();
   const A = {
     tab: v => { tab = v; render(); },
+    summaryDay: v => { selectedDay = v === Svoi.daily([], Date.now()).today ? '' : v; render(); },
     history: () => { allHistory = !allHistory; render(); },
     close: () => { $('#sheet').hidden = true; render(); },
     undo: () => { if (undo) { undo(); undo = null; render(); toast('Повернуто'); sync(); } },

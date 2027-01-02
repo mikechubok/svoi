@@ -312,5 +312,47 @@
     };
   }
 
-  globalThis.Svoi = { createCore, CONFIG };
+  const kyiv = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Kyiv' });
+  const dateKey = time => kyiv.format(new Date(time));
+  function daily(events, now, selected) {
+    const today = dateKey(now);
+    const shift = (key,n) => new Date(Date.parse(key+'T00:00Z') + n*86400000).toISOString().slice(0,10);
+    const earliest = shift(today,-29);
+    const key = selected && selected >= earliest && selected <= today ? selected : today;
+    // Find the first instant of a Kyiv date, including short and long clock-change days.
+    function midnight(date) {
+      let hi = Date.parse(date+'T00:00Z'), lo = hi-86400000;
+      while (hi-lo>1) {
+        const mid = Math.floor((hi+lo)/2);
+        if (dateKey(mid)<date) lo=mid; else hi=mid;
+      }
+      return hi;
+    }
+    const from=midnight(key), until=midnight(shift(key,1));
+    const result={key, today, from, until, prev:key>earliest && shift(key,-1), next:key<today && shift(key,1),
+      formula:0, pumped:0, bottles:0, expressed:0, breast:0, diapers:0, sleeps:[], feeds:[]};
+    let last;
+    for (const e of [...events].sort((a,b)=>Date.parse(a.started_at)-Date.parse(b.started_at))) {
+      const start=Date.parse(e.started_at);
+      if (start>=until || start>now || e.deleted_at) continue;
+      if (e.type==='sleep') {
+        const end=Math.min(until,now,e.ended_at?Date.parse(e.ended_at):now);
+        if (end>Math.max(start,from)) result.sleeps.push([Math.max(start,from),end]);
+      } else if (e.type==='diaper') {
+        if(start>=from) result.diapers++;
+      } else if (e.type==='feed') {
+        const breast=e.side==='left'||e.side==='right';
+        const gap=last && start-Date.parse(last.ended_at);
+        const switched=breast && last && last.side!==e.side && gap>=0 && gap<1000;
+        last=breast?e:null;
+        if(start<from || switched) continue;
+        result.feeds.push(e);
+        if(breast) result.breast++;
+        else if(e.side==='formula') { result.bottles++; result.formula+=Number(e.ml||0); }
+        else if(e.side==='pumped') { result.expressed++; result.pumped+=Number(e.ml||0); }
+      }
+    }
+    return result;
+  }
+  globalThis.Svoi = { createCore, CONFIG, daily };
 })();
